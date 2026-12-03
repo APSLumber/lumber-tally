@@ -920,25 +920,26 @@ function toGrid(result, title) {
   }
   if (result.left.lineal.length) {
     left.push([H('Lineal(Plates,sills,cripples)')]);
-    for (const g of result.left.lineal) { left.push([g.type]); g.rows.forEach(r => left.push(['', r.len, r.qty])); left.push([]); }
+    for (const g of result.left.lineal) { left.push([g.type]); g.rows.forEach(r => left.push(['', r.len, r.qty])); }
+    left.push([]);
   }
-  if (result.right.precut.length) {
+  // the shop's sheet draws a box around these right-hand sections
+  const boxes = [];
+  const boxed = fill => { const a = right.length; fill(); boxes.push([a, right.length - 1]); right.push([]); };
+  if (result.right.precut.length) boxed(() => {
     right.push([H('Precut studs')]);
     for (const g of result.right.precut) { right.push([g.type]); g.rows.forEach(r => right.push(['', r.len, r.qty])); }
-    right.push([]);
-  }
+  });
   const shq = result.right.shear ? result.right.shear.qty : 0;
-  if (!result.sheetsToSite && (result.right.sheets.qty || shq)) {
+  if (!result.sheetsToSite && (result.right.sheets.qty || shq)) boxed(() => {
     right.push([H('Wall sheets')]);
     if (result.right.sheets.qty) right.push([result.right.sheets.type, '', result.right.sheets.qty]);
     if (shq) right.push([result.right.sheets.type + ' shear walls', '', shq]);
-    right.push([]);
-  }
-  if (result.right.paneling.length) {
+  });
+  if (result.right.paneling.length) boxed(() => {
     right.push([H('Paneling')]);
     for (const g of result.right.paneling) { right.push([g.type]); right.push([g.sub]); g.rows.forEach(r => right.push(['', r.len, r.qty])); }
-    right.push([]);
-  }
+  });
   if (result.right.headers.length) {
     right.push([H('Headers')]);
     for (const g of result.right.headers) { right.push([g.type]); g.rows.forEach(r => right.push(['', r.len, r.qty])); }
@@ -957,6 +958,8 @@ function toGrid(result, title) {
     const l = left[i] || [], r = right[i] || [];
     rows.push(['', l[0] ?? '', l[1] ?? '', l[2] ?? '', '', r[0] ?? '', r[1] ?? '', r[2] ?? '']);
   }
+  rows.boxes = boxes.map(([a, b]) => ({ r1: 5 + a, r2: 5 + b, c1: 5, c2: 7 }));   // 0-based rows, columns F to H
+  rows.sheet = true;
   return rows;
 }
 
@@ -1129,6 +1132,7 @@ function mixedCalc(panels, extra) {
 function toSiteGrid(r) {
   const H = t => ({ v: t, bold: true });
   const rows = [['', H('Advanced Precut Systems')], ['', H('710 Pacific Ave W, Dassel MN 55325')], ['', { v: siteTitle(), bold: true, big: true }], ['', 'Type', 'Length', 'Quantity'], []];
+  rows.sheet = true;
   if (r.site.precut.length) {
     rows.push(['', H('Precut studs')]);
     for (const g of r.site.precut) { rows.push(['', g.type]); g.rows.forEach(x => rows.push(['', '', x.len, x.qty])); }
@@ -1280,12 +1284,12 @@ function gridRows() {
   const rows = toGrid(res(), state.title);
   if (state.stairs.length) {
     rows.push([], ['', { v: 'Stair stringers', bold: true }]);
-    stairOrder().forEach(o => rows.push(['', o.label, o.ft + "'", o.qty]));
+    stairOrder().forEach(o => rows.push(['', o.label], ['', '', o.ft + "'", o.qty]));
     state.stairs.forEach(st => { const c = stairCalc(st); rows.push(['', stairNote(st, c), '', '']); });
   }
   if (state.hw.length) {
     rows.push([], ['', { v: 'Glue and screws', bold: true }]);
-    state.hw.forEach(h => rows.push(['', h.name + (h.part ? ' (' + h.part + ')' : ''), unitWord(h.unit, h.qty), h.qty]));
+    state.hw.forEach(h => rows.push(['', h.name + (h.part ? ' (' + h.part + ')' : '')], ['', '', unitWord(h.unit, h.qty), h.qty]));
   }
   return rows;
 }
@@ -1302,7 +1306,28 @@ function fallbackCopy(text) {
   ta.remove(); toast(ok ? 'Copied. Click cell A1 in Excel and paste.' : 'Copy was blocked here. Use Download Excel instead.');
 }
 
-const writeGrid = (ws, rows) => rows.forEach((row, i) => {
+// Excel sheets laid out like the shop's own material sheet: logo top left, Calibri 12, narrow Type / Length / Quantity
+// columns (B-D and F-H), thin boxes around precut studs, wall sheets and paneling.
+const SHEET_COLS = [{ width: 19.14 }, { width: 8.57 }, { width: 8.57 }, { width: 8.57 }, { width: 8.57 }, { width: 8.57 }, { width: 8.57 }, { width: 8.57 }, { width: 8.57 }, { width: 1.57 }];
+let logoB64 = null;
+async function shopLogo() {
+  if (logoB64 === null) {
+    try {
+      const b = new Uint8Array(await (await fetch('aps-logo.png')).arrayBuffer());
+      let bin = ''; for (let k = 0; k < b.length; k += 0x8000) bin += String.fromCharCode.apply(null, b.subarray(k, k + 0x8000));
+      logoB64 = btoa(bin);
+    } catch (e) { logoB64 = ''; }
+  }
+  return logoB64;
+}
+async function sheetLook(wb, ws) {
+  ws.columns = SHEET_COLS;
+  [15, 42, 15.75, 17.25, 4.5].forEach((h, k) => ws.getRow(k + 1).height = h);
+  const b64 = await shopLogo();
+  if (b64) ws.addImage(wb.addImage({ base64: b64, extension: 'png' }), { tl: { col: 0.03, row: 0.1 }, ext: { width: 125, height: 83 }, editAs: 'oneCell' });
+}
+const writeGrid = (ws, rows) => {
+  rows.forEach((row, i) => {
     const xr = ws.getRow(i + 1);
     row.forEach((c, j) => {
       if (c === '' || c === undefined || c === null) return;
@@ -1310,17 +1335,29 @@ const writeGrid = (ws, rows) => rows.forEach((row, i) => {
       const v = typeof c === 'object' ? c.v : c;
       cell.value = v;
       cell.font = { name: 'Calibri', size: (typeof c === 'object' && (c.big || i > 1)) ? 12 : 11, bold: typeof c === 'object' && !!c.bold };
+      if (rows.sheet && i === 1) cell.alignment = { vertical: 'top' };
       if (typeof v === 'number') { cell.numFmt = '#,##0'; cell.alignment = { horizontal: 'right' }; }
     });
   });
+  const thin = { style: 'thin', color: { argb: 'FF000000' } };
+  for (const b of rows.boxes || []) for (let r = b.r1; r <= b.r2; r++) for (let c = b.c1; c <= b.c2; c++) {
+    const cell = ws.getRow(r + 1).getCell(c + 1), e = {};
+    if (r === b.r1) e.top = thin;
+    if (r === b.r2) e.bottom = thin;
+    if (c === b.c1) e.left = thin;
+    if (c === b.c2) e.right = thin;
+    cell.border = e;
+    if (!cell.font) cell.font = { name: 'Calibri', size: 12 };
+  }
+};
 async function buildXlsx() {
   const wb = new ExcelJS.Workbook();
-  const ws = wb.addWorksheet('to BB', { pageSetup: { fitToPage: true, fitToWidth: 1, fitToHeight: 1 } });
-  ws.columns = [{ width: 4 }, { width: 26 }, { width: 11 }, { width: 11 }, { width: 6 }, { width: 22 }, { width: 11 }, { width: 11 }];
+  const ws = wb.addWorksheet('to BB', { pageSetup: { orientation: 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 0 } });
+  await sheetLook(wb, ws);
   writeGrid(ws, gridRows());
   if (res().site) {
-    const site = wb.addWorksheet('to SITE', { pageSetup: { fitToPage: true, fitToWidth: 1, fitToHeight: 1 } });
-    site.columns = [{ width: 4 }, { width: 26 }, { width: 11 }, { width: 11 }];
+    const site = wb.addWorksheet('to SITE', { pageSetup: { orientation: 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 0 } });
+    await sheetLook(wb, site);
     writeGrid(site, toSiteGrid(state.result));
   }
   const bd = wb.addWorksheet('Piece breakdown');
@@ -1348,7 +1385,7 @@ async function buildXlsx() {
     s.addRow(['Total ft (with tall-wall extra)', '', '', Math.round(sh.inches / 12), '', '', '']);
     s.addRow([res().right.sheets.type + ' sheets (÷ 4\', rounded up to 5)', '', '', sh.qty, '', '', '']);
   }
-  addCutSheet(wb);
+  await addCutSheet(wb);
   return wb.xlsx.writeBuffer();
 }
 function saveXlsx(buf, name) {
@@ -1372,7 +1409,7 @@ $('dlBtn').onclick = async () => {
 // Just the cutting procedure, on its own
 async function buildCutXlsx() {
   const wb = new ExcelJS.Workbook();
-  addCutSheet(wb);
+  await addCutSheet(wb);
   return wb.xlsx.writeBuffer();
 }
 $('cutDlBtn').onclick = async () => {
@@ -1683,11 +1720,12 @@ function cutGridRows() {
   }
   return rows;
 }
-function addCutSheet(wb) {
+async function addCutSheet(wb) {
   if ((state.pkg !== 'panel' && state.pkg !== 'precut') || $('cutProc').hidden) return;
-  const ws = wb.addWorksheet('Cutting procedure', { pageSetup: { fitToPage: true, fitToWidth: 1, fitToHeight: 0 } });
-  ws.columns = [{ width: 4 }, { width: 26 }, { width: 11 }, { width: 11 }, { width: 6 }, { width: 26 }, { width: 11 }, { width: 11 }];
-  writeGrid(ws, cutGridRows());
+  const ws = wb.addWorksheet('Cutting procedure', { pageSetup: { orientation: 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 0 } });
+  await sheetLook(wb, ws);
+  const rows = cutGridRows(); rows.sheet = true;
+  writeGrid(ws, rows);
 }
 
 /* ---------- stair stringers ---------- */

@@ -1,6 +1,6 @@
 // Lets the app open with no signal. Data is shared through Supabase (with a copy kept on each device); this only stores the app's own files.
-var CACHE = 'tally-v3';
-var CORE = ['./', 'material.html', 'supabase.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'];
+var CACHE = 'tally-v4';
+var CORE = ['./', 'material.html', 'supabase.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png', 'aps-logo.png'];
 var LIBRARY_HOSTS = ['cdnjs.cloudflare.com', 'fonts.googleapis.com', 'fonts.gstatic.com'];
 var SLOW_MS = 3000;
 
