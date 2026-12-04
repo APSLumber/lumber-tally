@@ -1,5 +1,5 @@
 // Lets the app open with no signal. Data is shared through Supabase (with a copy kept on each device); this only stores the app's own files.
-var CACHE = 'tally-v4';
+var CACHE = 'tally-v5';
 var CORE = ['./', 'material.html', 'supabase.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png', 'aps-logo.png'];
 var LIBRARY_HOSTS = ['cdnjs.cloudflare.com', 'fonts.googleapis.com', 'fonts.gstatic.com'];
 var SLOW_MS = 3000;
@@ -10,7 +10,7 @@ self.addEventListener('install', function(e){
 
 self.addEventListener('activate', function(e){
   e.waitUntil(caches.keys().then(function(keys){
-    return Promise.all(keys.filter(function(k){ return k!==CACHE; }).map(function(k){ return caches.delete(k); }));
+    return Promise.all(keys.filter(function(k){ return k!==CACHE && k.indexOf('tally-')===0; }).map(function(k){ return caches.delete(k); }));
   }).then(function(){ return self.clients.claim(); }));
 });
 
