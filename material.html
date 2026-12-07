@@ -73,7 +73,7 @@ header p { margin: 4px 0 0; color: var(--muted); max-width: 62ch; }
 .banner.warn { background: var(--warn-soft); color: var(--ink); border-left: 4px solid var(--warn); }
 .banner ul { margin: 6px 0 0; padding-left: 18px; }
 
-.controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: end; }
+.controls { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 12px; align-items: end; }
 @media (max-width: 640px) { .controls { grid-template-columns: 1fr; } }
 label.field { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
 input[type=text], input[type=number] { font: 500 15px var(--font-body); color: var(--ink); background: var(--paper);
@@ -207,6 +207,15 @@ td .rm { background: none; border: 0; color: var(--muted); text-decoration: unde
   <div class="controls">
     <label class="field" for="title">Sheet title
       <input type="text" id="title" value="">
+    </label>
+    <label class="field" for="sheetPick">Sheathing sheet size
+      <select id="sheetPick">
+        <option value="">By wall height</option>
+        <option value="4x8">4x8</option>
+        <option value="4x9">4x9</option>
+        <option value="4x10">4x10</option>
+        <option value="4x12">4x12</option>
+      </select>
     </label>
     <div class="actions">
       <button class="btn" id="billBtn">Save to job</button>
@@ -362,7 +371,7 @@ td .rm { background: none; border: 0; color: var(--muted); text-decoration: unde
       <p><b>Lineal</b>: plates, sills, headers, cripples, blocking and other 2x4/2x6 parts, nested into 12' boards. Pieces over 12' get their own 14', 16' or longer board. Treated (PT) and SYP plates are listed on their own.</p>
       <p><b>Headers</b>: 2x8, 2x10 and 2x12 headers of each size all come out of one board length between 8' and 16' (2' steps). Every length that fits the longest header is tried and the one with the least total scrap is used. A header longer than 16' gets its own board in the next even length and nothing else is cut from it. 1x lumber follows the same rule. 2x4 and 2x6 headers are in the lineal. LVL and other engineered pieces are listed by the next even length.</p>
       <p><b>Paneling</b>: number of walls divided by 5, rounded up, in 12' boards. That count is used for both the 2x6 stack blocking and the 2x4 stack bracing.</p>
-      <p><b>Sheet size</b>: picked from the standard wall height. Up to 97" uses 4x8 sheets, 97" to 109" uses 4x9, and 109" to 121" uses 4x10. The same size is used for shear walls.</p>
+      <p><b>Sheet size</b>: pick it under "Sheathing sheet size" (4x8, 4x9, 4x10 or 4x12). Left on "By wall height", it is picked from the standard wall height: up to 97" uses 4x8 sheets, 97" to 109" uses 4x9, and 109" to 121" uses 4x10. The same size is used for shear walls. If the picked sheets are shorter than a wall (4x8 covers 97", 4x9 109", 4x10 121", 4x12 145"), that wall gets the tall-wall extra below.</p>
       <p><b>Wall sheets</b>: take every wall that has sheathing on it, add up the length of their bottom plates, divide by 4' per sheet, and round up to the nearest 5.</p>
       <p><b>Shear wall sheets</b>: for each wall marked as a shear wall, its bottom plate length (one side) divided by 4' per sheet, rounded up to the nearest 5. Shear walls are only ever sheathed on one side. An exterior wall marked as a shear wall adds nothing, since its sheathing is already in the wall sheets above.</p>
       <p><b>Tall walls</b>: exterior and shear walls taller than the standard wall height get extra sheathing. Up to 2' over standard adds 25%, 2' to 4' over adds 50%, and more than 4' over adds 100%. Standard height is the most common panel height unless you set it under Allowances.</p>
@@ -457,13 +466,21 @@ function tallFactor(h, std) {
   const d = h - std;
   return d <= 0.01 ? 1 : d <= 24 ? 1.25 : d <= 48 ? 1.5 : 2;
 }
-/* Sheet length from the standard wall height: up to 97" = 8', up to 109" = 9', up to 121" = 10'. */
-function sheetSize(std) {
+/* Sheet size the user picked ('4x8' ... '4x12'), or by the standard wall height: up to 97" = 4x8, up to 109" = 4x9,
+   up to 121" = 4x10. cover = the tallest wall one sheet covers. */
+const SHEET_SIZES = { '4x8': { ft: 8, cover: 97 }, '4x9': { ft: 9, cover: 109 }, '4x10': { ft: 10, cover: 121 }, '4x12': { ft: 12, cover: 145 } };
+function sheetSize(std, pick) {
+  const z = SHEET_SIZES[pick];
+  if (z) return { ft: z.ft, label: pick, cover: z.cover, picked: true, tooTall: !!std && std > z.cover };
   if (!std || std <= 97) return { ft: 8, label: '4x8', tooTall: false };
   if (std <= 109) return { ft: 9, label: '4x9', tooTall: false };
   return { ft: 10, label: '4x10', tooTall: std > 121 };
 }
 /* Most common panel height (to the nearest 1/8") = standard wall height. */
+function sheetRef(std, size) {
+  if (!size.picked) return std;
+  return std ? Math.min(std, size.cover) : size.cover;
+}
 function modeHeight(heights) {
   const c = new Map();
   for (const h of heights) if (h != null && h > 0) { const k = Math.round(h * 8) / 8; c.set(k, (c.get(k) || 0) + 1); }
@@ -868,13 +885,13 @@ function calculate(panels, opt) {
     }
   }
   const stdHeight = o.stdHeight || o.autoStdHeight || modeHeight(panels.map(p => p.height));
+  const size = sheetSize(stdHeight, o.sheetPick), ref = sheetRef(stdHeight, size);
   let plateIn = 0, plateAdj = 0, tall = 0;
   for (const w of sheetWalls) {
-    const f = tallFactor(w.height, stdHeight);
+    const f = tallFactor(w.height, ref);
     plateIn += w.plateIn; plateAdj += w.plateIn * f; if (f > 1) tall++;
   }
-  const size = sheetSize(stdHeight);
-  R.sheets = { type: size.label, sheetFt: size.ft, tooTall: size.tooTall, qty: plateAdj > 0 ? ceilTo(plateAdj / 48, 5) : 0, plateFt: plateIn / 12, walls: sheetWalls.length, tall, stdHeight };
+  R.sheets = { type: size.label, sheetFt: size.ft, tooTall: size.tooTall, picked: !!size.picked, qty: plateAdj > 0 ? ceilTo(plateAdj / 48, 5) : 0, plateFt: plateIn / 12, walls: sheetWalls.length, tall, stdHeight };
 
   const walls = o.walls ?? panels.length;
   const stackQty = o.wallsPerStackBoard > 0 ? Math.ceil(walls / o.wallsPerStackBoard) : 0;
@@ -1011,10 +1028,12 @@ function renderAllow() {
     `<label class="field" for="a-${k}">${label} (${unit})<input type="number" min="0" step="1" id="a-${k}" value="${state.opt[k]}"></label>`).join('') +
     `<label class="field" for="a-std">Standard wall height (blank = most common panel height)<input type="text" id="a-std" placeholder="e.g. 7'-11 5/8&quot;" value="${esc(state.opt.stdHeightText || '')}"></label>`;
   $('a-std').addEventListener('input', e => { state.opt.stdHeightText = e.target.value; saveOpt(); recompute(); });
+  $('sheetPick').value = state.opt.sheetPick || '';
   ALLOW_FIELDS.forEach(([k]) => $('a-' + k).addEventListener('input', e => {
     const v = parseFloat(e.target.value); state.opt[k] = isFinite(v) && v >= 0 ? v : 0; saveOpt(); recompute();
   }));
 }
+$('sheetPick').addEventListener('change', e => { state.opt.sheetPick = e.target.value; saveOpt(); recompute(); });
 $('resetAllow').onclick = () => { state.opt = Object.assign({}, DEFAULTS); saveOpt(); renderAllow(); recompute(); };
 
 /* ---------- panels in play ---------- */
@@ -1192,7 +1211,7 @@ function renderSheet() {
   $('sheet').innerHTML = `<div class="co">Advanced Precut Systems</div><div class="addr">710 Pacific Ave W, Dassel MN 55325</div>
     <h2>${esc(state.title)}</h2>
     <div class="cols"><div>${head}${left}</div><div>${head}${right}</div></div>${stairSheetHtml()}${hwSheetHtml()}
-    <p class="note" style="margin-top:10px">${fmtQ(r.pieceCount)} pieces read from ${state.sample ? SAMPLE.panelCount : activePanels().panels.length} panels. Wall sheets: ${r.right.sheets.walls} sheathed walls, ${fmtQ(Math.round(r.right.sheets.plateFt))} ft of bottom plate. Standard wall height ${esc(fmtFtIn(r.right.sheets.stdHeight)) || 'unknown'}${stdOverride() ? ' (set by you)' : ' (most common)'}; ${r.right.sheets.tall} taller exterior wall${r.right.sheets.tall === 1 ? '' : 's'} got extra sheets. Ordering ${r.right.sheets.type} sheets for that height.${r.right.sheets.tooTall ? ' The standard height is over 121", so 4x10 sheets will not cover it. Check the sheet size.' : ''}${r.right.shear && r.right.shear.rows.length ? ` Shear walls: ${r.right.shear.rows.length} marked below.` : ' No shear walls marked yet.'}</p>`;
+    <p class="note" style="margin-top:10px">${fmtQ(r.pieceCount)} pieces read from ${state.sample ? SAMPLE.panelCount : activePanels().panels.length} panels. Wall sheets: ${r.right.sheets.walls} sheathed walls, ${fmtQ(Math.round(r.right.sheets.plateFt))} ft of bottom plate. Standard wall height ${esc(fmtFtIn(r.right.sheets.stdHeight)) || 'unknown'}${stdOverride() ? ' (set by you)' : ' (most common)'}; ${r.right.sheets.tall} taller exterior wall${r.right.sheets.tall === 1 ? '' : 's'} got extra sheets. ${r.right.sheets.picked ? `Using ${r.right.sheets.type} sheets (picked by you).${r.right.sheets.tooTall ? ` ${r.right.sheets.type} sheets are shorter than the standard wall, so every wall got the tall-wall extra.` : ''}` : `Ordering ${r.right.sheets.type} sheets for that height.${r.right.sheets.tooTall ? ' The standard height is over 121", so 4x10 sheets will not cover it. Pick a sheet size above.' : ''}`}${r.right.shear && r.right.shear.rows.length ? ` Shear walls: ${r.right.shear.rows.length} marked below.` : ' No shear walls marked yet.'}</p>`;
 }
 
 function cutPatterns(g) {
@@ -2000,7 +2019,8 @@ function panelMap() {
 }
 function shearCalc(keep, stdIn) {
   const map = panelMap();
-  const std = stdIn != null ? stdIn : state.result ? state.result.right.sheets.stdHeight : null;
+  const std0 = stdIn != null ? stdIn : state.result ? state.result.right.sheets.stdHeight : null;
+  const std = sheetRef(std0, sheetSize(std0, state.opt.sheetPick));
   const rows = Object.keys(state.shear).filter(id => !keep || keep(id)).sort(idSort).map(id => {
     const sides = state.shear[id], p = map[id];
     const factor = p ? tallFactor(p.height, std) : 1;
