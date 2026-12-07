@@ -367,7 +367,7 @@ td .rm { background: none; border: 0; color: var(--muted); text-decoration: unde
     <summary>How the list is figured</summary>
     <div class="note">
       <p><b>Precut studs</b>: 2x4 and 2x6 studs, kings, jacks and backers cut at exactly 92 5/8".</p>
-      <p><b>Studs and Trimmers</b>: the same parts at other lengths. Under 92 5/8" are cut from 92 5/8" stock (two per stud when 46 5/16" or less), up to 104 5/8" from 104 5/8", up to 10' from 10'. Anything longer goes to lineal.</p>
+      <p><b>Studs and Trimmers</b>: the same parts at other lengths. Under 92 5/8" are cut from 92 5/8" stock (two per stud when 46 5/16" or less), up to 104 5/8" from 104 5/8", up to 10' from 10', and longer ones from the next even length (12', 14', 16' ...), one per board. Treated and 2x8 studs, kings and trimmers are listed here too, by the next even length from 8' up. Studs, kings and trimmers never go in the lineal.</p>
       <p><b>Lineal</b>: plates, sills, headers, cripples, blocking and other 2x4/2x6 parts, nested into 12' boards. Pieces over 12' get their own 14', 16' or longer board. Treated (PT) and SYP plates are listed on their own.</p>
       <p><b>Headers</b>: 2x8, 2x10 and 2x12 headers of each size all come out of one board length between 8' and 16' (2' steps). Every length that fits the longest header is tried and the one with the least total scrap is used. A header longer than 16' gets its own board in the next even length and nothing else is cut from it. 1x lumber follows the same rule. 2x4 and 2x6 headers are in the lineal. LVL and other engineered pieces are listed by the next even length.</p>
       <p><b>Paneling</b>: number of walls divided by 5, rounded up, in 12' boards. That count is used for both the 2x6 stack blocking and the 2x4 stack bracing.</p>
@@ -781,6 +781,18 @@ function lvlName(mat) {
   return mat.replace('-', ' ');
 }
 
+/* Stock for a stud, king, trimmer (jack) or backer of any size. Every one of them goes in Studs and Trimmers, never the lineal.
+   Untreated 2x4 / 2x6: 92 5/8", 104 5/8", 10', then the next even length (12', 14', 16' ...), one stud per board.
+   Treated, SYP and 2x8 and wider: the next even length, 8' and up. */
+function studStock(pc) {
+  const len = pc.len, std = !pc.treat && /^2x(4|6)$/.test(pc.mat);
+  if (std && len <= PRECUT + 0.01) return { inch: PRECUT, label: '92 5/8"' };
+  if (std && len <= 104.625 + 0.01) return { inch: 104.625, label: '104 5/8"' };
+  if (std && len <= 120.01) return { inch: 120, label: "10'" };
+  let ft = Math.max(std ? 12 : 8, Math.ceil(len / 24 - 1e-9) * 2);
+  if (ft * 12 < len - 0.01) ft += 2;
+  return { inch: ft * 12, label: ft + "'" };
+}
 function calculate(panels, opt) {
   const o = Object.assign({}, DEFAULTS, opt || {});
   const all = [];
@@ -809,15 +821,16 @@ function calculate(panels, opt) {
       const k = pc.treat ? pc.mat + (pc.treat === 'PT' ? 'PT' : ' SYP') : pc.mat;
       (vtp[k] = vtp[k] || []).push(pc.len);
     }
-    if (pc.treat) { const k = pc.mat + (pc.treat === 'PT' ? 'PT' : ' SYP'); (lineal[k] = lineal[k] || []).push(pc.len); continue; }
-    if (thick === 2 && (width === 4 || width === 6) && isStudLike(pc.desc) && pc.len <= 120) {
-      const s = studs[pc.mat] = studs[pc.mat] || { short: 0, mid: 0, ten: 0 };
-      if (Math.abs(pc.len - PRECUT) < 0.01) precut[pc.mat] = (precut[pc.mat] || 0) + 1;
-      else if (pc.len < PRECUT) s.short += pc.len <= PRECUT / 2 ? 0.5 : 1;
-      else if (pc.len <= 104.625) s.mid += 1;
-      else s.ten += 1;
+    const tk = pc.treat ? pc.mat + (pc.treat === 'PT' ? 'PT' : ' SYP') : pc.mat;
+    if (thick === 2 && isStudLike(pc.desc)) {
+      // studs, kings, trimmers and backers of every size and treatment go in Studs and Trimmers, by stock length
+      if (!pc.treat && (width === 4 || width === 6) && Math.abs(pc.len - PRECUT) < 0.01) { precut[pc.mat] = (precut[pc.mat] || 0) + 1; continue; }
+      const st = studStock(pc), s = studs[tk] = studs[tk] || {};
+      s[st.label] = s[st.label] || { inch: st.inch, n: 0 };
+      s[st.label].n += st.inch === PRECUT && pc.len <= PRECUT / 2 ? 0.5 : 1;
       continue;
     }
+    if (pc.treat) { (lineal[tk] = lineal[tk] || []).push(pc.len); continue; }
     if (thick === 2 && width >= 8 && /HEADER/.test(pc.desc)) { (headers[pc.mat] = headers[pc.mat] || []).push(pc.len); continue; }
     (lineal[pc.mat] = lineal[pc.mat] || []).push(pc.len);
   }
@@ -831,13 +844,13 @@ function calculate(panels, opt) {
   const L = { studs: [], lineal: [] };
   const R = { precut: [], sheets: null, paneling: [], headers: [] };
 
-  for (const mat of Object.keys(studs).sort(sortMat)) {
+  // untreated first (2x4, 2x6, 2x8 ...), then SYP, then PT, like the shop's sheet
+  const treatRank = k => /PT$/.test(k) ? 2 : / SYP$/.test(k) ? 1 : 0;
+  for (const mat of Object.keys(studs).sort((a, b) => treatRank(a) - treatRank(b) || sortMat(a, b))) {
     const s = studs[mat];
-    const rows = [
-      { len: '92 5/8"', qty: roundStud(withWaste(Math.ceil(s.short), o.studWaste)) },
-      { len: '104 5/8"', qty: roundStud(withWaste(s.mid, o.studWaste)) },
-      { len: "10'", qty: roundStud(withWaste(s.ten, o.studWaste)) }
-    ].filter(r => r.qty > 0);
+    const rows = Object.keys(s).sort((a, b) => s[a].inch - s[b].inch)
+      .map(len => ({ len, qty: roundStud(withWaste(Math.ceil(s[len].n), o.studWaste)) }))
+      .filter(r => r.qty > 0);
     if (rows.length) L.studs.push({ type: mat, rows });
   }
   for (const mat of Object.keys(precut).sort(sortMat)) {
@@ -1546,11 +1559,9 @@ function plateBoards(pieces) {
 // The stock board a piece is cut from, matching how the material list orders it
 function cutStock(pc) {
   const sz = sizeKey(pc), len = pc.len;
-  if (!pc.treat && sz[0] === 2 && (sz[1] === 4 || sz[1] === 6) && isStudLike(pc.desc) && len <= 120) {
-    if (Math.abs(len - PRECUT) < 0.01) return { inch: PRECUT, label: '92 5/8" (no cut)' };
-    if (len < PRECUT) return { inch: PRECUT, label: '92 5/8"' };
-    if (len <= 104.625) return { inch: 104.625, label: '104 5/8"' };
-    return { inch: 120, label: "10'" };
+  if (sz[0] === 2 && isStudLike(pc.desc)) {
+    if (!pc.treat && (sz[1] === 4 || sz[1] === 6) && Math.abs(len - PRECUT) < 0.01) return { inch: PRECUT, label: '92 5/8" (no cut)' };
+    return studStock(pc);
   }
   if (sz[0] === 2 && sz[1] >= 8 && /HEADER/.test(pc.desc)) return { inch: 0, label: 'see header cuts' };
   let ft = len <= 144 ? 12 : Math.ceil(len / 24) * 2;
